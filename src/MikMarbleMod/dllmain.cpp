@@ -101,7 +101,7 @@ static constexpr const char* kDefaultPath = "/mod";
 // want char, while ModVersion must be a wide STR() literal). Keep in sync with
 // the ModVersion assignment in the constructor -- the log line derives from
 // ModVersion, so those two are the only places a version string is written.
-static constexpr const char* kModVersion = "3.24";
+static constexpr const char* kModVersion = "3.25";
 
 // Every live event the mod can emit. Each is OFF unless the config routes it
 // to at least one target (`<event>=<ids>` or `all_events=<ids>`).
@@ -150,6 +150,7 @@ struct ModConfig
     std::vector<std::string> ignoredNames;
 
     bool traceFunctions = false;         // trace_functions=1: discovery logging (see TraceFunction)
+    bool updateCheck = true;             // update_check=0: don't ask GitHub for the latest release
 
     std::vector<std::string> warnings;   // parse problems, echoed at startup
 };
@@ -407,6 +408,7 @@ static ModConfig LoadConfig()
             else if (key == "port") { try { cfg.port = std::stoi(val); } catch (...) {} }
             else if (key == "path") cfg.path = val;
             else if (lkey == "trace_functions") cfg.traceFunctions = (val == "1" || AsciiLower(val) == "on" || AsciiLower(val) == "true");
+            else if (lkey == "update_check") cfg.updateCheck = !(val == "0" || AsciiLower(val) == "off" || AsciiLower(val) == "false");
             else if (lkey.rfind("target.", 0) == 0)
             {
                 std::string id = AsciiLower(Trim(key.substr(7)));
@@ -638,6 +640,138 @@ static int ReadPlayerArrayNum(UObject* gs)
     if (!SafeReadBytes(arrField, &a, sizeof(a))) return -1;
     if (a.Num < 0 || a.Num > 100000) return -1;
     return a.Num;
+}
+
+// ── Update check (3.25+) ────────────────────────────────────────────────────
+// Once per launch, on a detached thread (the module is pinned), ask GitHub for
+// the latest release and compare its tag with kModVersion. The result goes in
+// the /ready body, UE4SS.log and the debug panel. /ready waits up to ~3 s for
+// it, never longer; offline or rate-limited just means no update fields.
+// config: update_check=0 turns it off (no request to GitHub at all).
+
+namespace mik_update
+{
+    struct State
+    {
+        std::mutex  mtx;
+        bool        done = false;
+        bool        available = false;
+        std::string latest;     // "3.25" (tag without the leading v), "" if unknown
+        std::string url;        // release page
+        std::string error;      // why the check failed, "" if it didn't
+    };
+    static State g_state;
+    static std::chrono::steady_clock::time_point g_startedAt;
+    static std::atomic<bool> g_started{false};
+
+    // "3.25" vs "3.24.1": numeric, part by part; missing parts count as 0.
+    static int CompareVersions(const std::string& a, const std::string& b)
+    {
+        auto parts = [](const std::string& v) {
+            std::vector<long> out;
+            std::string cur;
+            for (char c : v + ".")
+            {
+                if (c >= '0' && c <= '9') cur += c;
+                else if (c == '.') { out.push_back(cur.empty() ? 0 : std::stol(cur)); cur.clear(); }
+                else break;     // "3.25-beta": stop at the suffix
+            }
+            return out;
+        };
+        auto pa = parts(a), pb = parts(b);
+        for (size_t i = 0; i < (std::max)(pa.size(), pb.size()); i++)
+        {
+            long x = i < pa.size() ? pa[i] : 0, y = i < pb.size() ? pb[i] : 0;
+            if (x != y) return x < y ? -1 : 1;
+        }
+        return 0;
+    }
+
+    // Value of a top-level string field in GitHub's answer ("tag_name": "v3.25").
+    static std::string JsonField(const std::string& body, const std::string& key)
+    {
+        auto k = body.find("\"" + key + "\"");
+        if (k == std::string::npos) return {};
+        auto colon = body.find(':', k);
+        if (colon == std::string::npos) return {};
+        auto q1 = body.find('"', colon);
+        if (q1 == std::string::npos) return {};
+        auto q2 = body.find('"', q1 + 1);
+        if (q2 == std::string::npos) return {};
+        return body.substr(q1 + 1, q2 - q1 - 1);
+    }
+
+    static void Run() noexcept
+    {
+        std::string latest, url, error, body;
+        HINTERNET hSession = nullptr, hConnect = nullptr, hRequest = nullptr;
+        try
+        {
+            std::string uaA = std::string("MikMarbleMod/") + kModVersion;
+            std::wstring ua(uaA.begin(), uaA.end());
+            hSession = WinHttpOpen(ua.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0);
+            if (hSession) WinHttpSetTimeouts(hSession, 3000, 3000, 3000, 4000);
+            if (hSession) hConnect = WinHttpConnect(hSession, L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
+            if (hConnect)
+                hRequest = WinHttpOpenRequest(hConnect, L"GET", L"/repos/DrDraxi/MikMarbleMod/releases/latest", nullptr,
+                                              WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+            BOOL ok = hRequest && WinHttpSendRequest(hRequest, L"Accept: application/vnd.github+json\r\n",
+                                                      static_cast<DWORD>(-1), WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
+            if (ok) ok = WinHttpReceiveResponse(hRequest, nullptr);
+            if (!ok) error = "WinHTTP error " + std::to_string(GetLastError());
+            else
+            {
+                DWORD status = 0, size = sizeof(status);
+                WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                    WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX);
+                DWORD avail = 0;
+                char buf[4096];
+                while (body.size() < 256 * 1024 && WinHttpQueryDataAvailable(hRequest, &avail) && avail > 0)
+                {
+                    DWORD got = 0;
+                    if (!WinHttpReadData(hRequest, buf, avail < sizeof(buf) ? avail : sizeof(buf), &got) || got == 0) break;
+                    body.append(buf, got);
+                }
+                if (status != 200) error = "GitHub answered HTTP " + std::to_string(status);
+                else
+                {
+                    latest = JsonField(body, "tag_name");
+                    if (!latest.empty() && (latest[0] == 'v' || latest[0] == 'V')) latest.erase(0, 1);
+                    url = JsonField(body, "html_url");
+                    if (latest.empty()) error = "no tag_name in GitHub's answer";
+                }
+            }
+        }
+        catch (...) { error = "update check failed"; }
+        if (hRequest) WinHttpCloseHandle(hRequest);
+        if (hConnect) WinHttpCloseHandle(hConnect);
+        if (hSession) WinHttpCloseHandle(hSession);
+
+        std::lock_guard<std::mutex> lock(g_state.mtx);
+        g_state.latest = latest;
+        g_state.url = url;
+        g_state.error = error;
+        g_state.available = !latest.empty() && CompareVersions(latest, kModVersion) > 0;
+        g_state.done = true;
+    }
+
+    static void Start()
+    {
+        if (g_started.exchange(true)) return;
+        g_startedAt = std::chrono::steady_clock::now();
+        std::thread(Run).detach();
+    }
+
+    // /ready may go out once the check finished, or ~3 s after it started.
+    static bool ReadyMayGo()
+    {
+        if (!g_started.load()) return true;
+        {
+            std::lock_guard<std::mutex> lock(g_state.mtx);
+            if (g_state.done) return true;
+        }
+        return std::chrono::steady_clock::now() - g_startedAt > std::chrono::seconds(3);
+    }
 }
 
 // ── HTTP POST (runs on a background thread) ─────────────────────────────────
@@ -2536,8 +2670,22 @@ class MikMarbleMod : public RC::CppUserModBase
     void MaybeSendReady()
     {
         if (!m_unrealReady.load()) return;
+        if (!mik_update::ReadyMayGo()) return;      // give the update check a moment (max ~3 s)
         bool expected = false;
         if (!m_readySent.compare_exchange_strong(expected, true)) return;
+
+        // 3.25+: what GitHub says the latest release is (absent if unknown).
+        std::string updateFields;
+        {
+            std::lock_guard<std::mutex> lock(mik_update::g_state.mtx);
+            if (mik_update::g_state.done && !mik_update::g_state.latest.empty())
+            {
+                updateFields = R"(, "latest": ")" + EscapeJsonString(mik_update::g_state.latest) +
+                               R"(", "update_available": )" + (mik_update::g_state.available ? "true" : "false");
+                if (mik_update::g_state.available && !mik_update::g_state.url.empty())
+                    updateFields += R"(, "update_url": ")" + EscapeJsonString(mik_update::g_state.url) + "\"";
+            }
+        }
 
         // Small handshake payload so the backend knows which build is talking
         // to it. `events` lists what this target will receive on {path}/event
@@ -2555,10 +2703,34 @@ class MikMarbleMod : public RC::CppUserModBase
             job.path = s->target.basePath + "/ready" + s->target.query;
             job.body = std::string(R"({"mod": "MikMarbleMod", "version": ")") + EscapeJsonString(kModVersion) +
                        R"(", "results": )" + (s->target.sendResults ? "true" : "false") +
-                       R"(, "events": [)" + events + "]}";
+                       R"(, "events": [)" + events + "]" + updateFields + "}";
             job.logSuccess = true;
             s->Enqueue(std::move(job));
         }
+    }
+
+    void LogUpdateCheckOnce()
+    {
+        static bool logged = false;
+        if (logged || !mik_update::g_started.load()) return;
+        std::string latest, url, error;
+        bool available = false;
+        {
+            std::lock_guard<std::mutex> lock(mik_update::g_state.mtx);
+            if (!mik_update::g_state.done) return;
+            latest = mik_update::g_state.latest;
+            url = mik_update::g_state.url;
+            error = mik_update::g_state.error;
+            available = mik_update::g_state.available;
+        }
+        logged = true;
+        auto w = [](const std::string& x) { return std::wstring(x.begin(), x.end()); };
+        if (!error.empty())
+            Output::send<LogLevel::Default>(STR("[MikMarble] update check skipped: {}\n"), w(error));
+        else if (available)
+            Output::send<LogLevel::Warning>(STR("[MikMarble] Update available: {} (you have {}) - {}\n"), w(latest), ModVersion, w(url));
+        else
+            Output::send<LogLevel::Default>(STR("[MikMarble] Up to date (latest release {})\n"), w(latest));
     }
 
     void DrainHttpLogs()
@@ -2587,6 +2759,7 @@ class MikMarbleMod : public RC::CppUserModBase
         m_pollTimer = 0.0f;
 
         DrainHttpLogs();
+        LogUpdateCheckOnce();
         MaybeSendReady();
         if (++m_pruneTick >= 60) { m_pruneTick = 0; mik::PruneChat(); }   // every ~30 s
         TryRegisterHooks();
@@ -2695,18 +2868,29 @@ public:
     MikMarbleMod() : CppUserModBase()
     {
         ModName        = STR("MikMarbleMod");
-        ModVersion     = STR("3.24");
+        ModVersion     = STR("3.25");
         ModDescription = STR("Mik marbles race result tracker + live events (C++, event-driven)");
         ModAuthors     = STR("Draxi");
 
         PinModule();
         m_config = LoadConfig();
         StartSenders();
+        if (m_config.updateCheck) mik_update::Start();
 
         register_tab(STR("Mik Marble"), [](CppUserModBase* instance) {
             auto* self = static_cast<MikMarbleMod*>(instance);
 
             ImGui::Text("MikMarbleMod v%s (C++, event-driven)", kModVersion);
+            {
+                std::lock_guard<std::mutex> lock(mik_update::g_state.mtx);
+                if (!mik_update::g_started.load()) ImGui::Text("Update check: off");
+                else if (!mik_update::g_state.done) ImGui::Text("Update check: asking GitHub...");
+                else if (mik_update::g_state.available)
+                    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "Update available: %s  %s",
+                                       mik_update::g_state.latest.c_str(), mik_update::g_state.url.c_str());
+                else if (!mik_update::g_state.error.empty()) ImGui::Text("Update check: %s", mik_update::g_state.error.c_str());
+                else ImGui::Text("Up to date (latest release %s)", mik_update::g_state.latest.c_str());
+            }
             ImGui::Text("Hooks: %s", self->m_hooksRegistered ? "registered" : "waiting for HUD...");
             ImGui::Text("Respawn hook: %s", self->m_respawnHookRegistered ? "registered" : "waiting for royale...");
             ImGui::Text("Event hooks: damage=%d chat=%d join=%d timers=%d%d%d%d",

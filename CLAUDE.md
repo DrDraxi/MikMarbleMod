@@ -483,6 +483,11 @@ all_events=bot               # shortcut: every live event to these ids
   ```
 - A blank `host=` removes the `default` target entirely.
 - `trace_functions=1` turns on discovery logging (see "Live events").
+- `update_check=0` turns off the launch-time GitHub release check (3.25+). It is
+  on by default: one GET to `api.github.com/repos/DrDraxi/MikMarbleMod/releases/latest`
+  on a detached thread; `/ready` waits for it at most ~3 s and then carries
+  `latest` / `update_available` / `update_url`. Results are logged from the game
+  thread (`LogUpdateCheckOnce`).
 
 ### `ignore` — omitting players from results
 
@@ -623,8 +628,8 @@ line, the debug panel and the `/ready` body all derive from them:
 
 | line | what |
 |---|---|
-| ~104 | `kModVersion = "3.24";`: narrow copy for the JSON handshake and ImGui |
-| ~2698 | `ModVersion = STR("3.24");`: the log line users verify |
+| ~104 | `kModVersion = "3.25";`: narrow copy for the JSON handshake and ImGui |
+| ~2698 | `ModVersion = STR("3.25");`: the log line users verify |
 
 Also bump the version in `dist/INSTALL.txt`. To cut a release, build, then
 refresh `dist/ue4ss/Mods/MikMarbleMod/dlls/main.dll` with the new

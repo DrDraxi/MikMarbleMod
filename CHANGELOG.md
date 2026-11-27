@@ -2,6 +2,19 @@
 
 All notable changes to MikMarbleMod are documented here.
 
+## [3.25] - 2026-11-27
+
+### Added
+- **Update check.** Once per game launch the mod asks GitHub for the latest
+  MikMarbleMod release (in the background, max ~3 s before `/ready`) and
+  compares it with its own version:
+  - `UE4SS.log`: `[MikMarble] Update available: 3.26 (you have 3.25) - <link>`
+    or `Up to date (latest release 3.25)`.
+  - The debug panel shows the same line.
+  - `/ready` gets `"latest"` and `"update_available"` (plus `"update_url"` when
+    there is an update). Offline or rate-limited: no extra fields, nothing else changes.
+  - `update_check=0` in `config.txt` turns it off (no request to GitHub at all).
+
 ## [3.24] - 2026-11-06
 
 ### Added
