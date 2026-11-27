@@ -486,7 +486,8 @@ all_events=bot               # shortcut: every live event to these ids
 - `update_check=0` turns off the launch-time GitHub release check (3.25+). It is
   on by default: one GET to `api.github.com/repos/DrDraxi/MikMarbleMod/releases/latest`
   on a detached thread; `/ready` waits for it at most ~3 s and then carries
-  `latest` / `update_available` / `update_url`. Results are logged from the game
+  `latest` / `update_available` / `update_url`, and `version` becomes
+  `"3.25 [update available]"` when a newer release exists (so servers need no change). Results are logged from the game
   thread (`LogUpdateCheckOnce`).
 
 ### `ignore` — omitting players from results

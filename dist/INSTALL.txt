@@ -41,6 +41,8 @@ target that is `path` from config.txt, default /mod). Out of the box only
    {"mod": "MikMarbleMod", "version": "3.25", "results": true, "events": [],
     "latest": "3.25", "update_available": false}
 
+   When a newer release is out, "version" reads e.g. "3.25 [update available]",
+   so any server that shows the version shows that too.
    "latest" / "update_available" (3.25+) come from the launch-time GitHub
    release check; "update_url" is added when there is an update. They are
    missing when the check is off or GitHub couldn't be reached.

@@ -2676,12 +2676,16 @@ class MikMarbleMod : public RC::CppUserModBase
 
         // 3.25+: what GitHub says the latest release is (absent if unknown).
         std::string updateFields;
+        std::string versionText = kModVersion;   // "3.25", or "3.25 [update available]"
         {
             std::lock_guard<std::mutex> lock(mik_update::g_state.mtx);
             if (mik_update::g_state.done && !mik_update::g_state.latest.empty())
             {
                 updateFields = R"(, "latest": ")" + EscapeJsonString(mik_update::g_state.latest) +
                                R"(", "update_available": )" + (mik_update::g_state.available ? "true" : "false");
+                // In the version string too, so a server that only shows the
+                // version flags it without any change on its side.
+                if (mik_update::g_state.available) versionText += " [update available]";
                 if (mik_update::g_state.available && !mik_update::g_state.url.empty())
                     updateFields += R"(, "update_url": ")" + EscapeJsonString(mik_update::g_state.url) + "\"";
             }
@@ -2701,7 +2705,7 @@ class MikMarbleMod : public RC::CppUserModBase
             }
             OutJob job;
             job.path = s->target.basePath + "/ready" + s->target.query;
-            job.body = std::string(R"({"mod": "MikMarbleMod", "version": ")") + EscapeJsonString(kModVersion) +
+            job.body = std::string(R"({"mod": "MikMarbleMod", "version": ")") + EscapeJsonString(versionText) +
                        R"(", "results": )" + (s->target.sendResults ? "true" : "false") +
                        R"(, "events": [)" + events + "]" + updateFields + "}";
             job.logSuccess = true;

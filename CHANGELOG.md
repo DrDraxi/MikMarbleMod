@@ -11,8 +11,10 @@ All notable changes to MikMarbleMod are documented here.
   - `UE4SS.log`: `[MikMarble] Update available: 3.26 (you have 3.25) - <link>`
     or `Up to date (latest release 3.25)`.
   - The debug panel shows the same line.
-  - `/ready` gets `"latest"` and `"update_available"` (plus `"update_url"` when
-    there is an update). Offline or rate-limited: no extra fields, nothing else changes.
+  - `/ready` reports `"version": "3.25 [update available]"` when there is a
+    newer release, so a server that just shows the version flags it with no
+    change on its side. It also gets `"latest"` and `"update_available"` (plus
+    `"update_url"` when there is an update). Offline or rate-limited: no extra fields, nothing else changes.
   - `update_check=0` in `config.txt` turns it off (no request to GitHub at all).
 
 ## [3.24] - 2026-11-06
