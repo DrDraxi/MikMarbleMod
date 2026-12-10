@@ -251,6 +251,7 @@ def run_one_race(map_image, bot_count=None, pause_results=False):
         return False
     # step6 = host-config Start! button on the Game setup panel that appears once
     # the map is loaded. This must be clicked to begin the race countdown.
+    # Since the Dec 2026 update the button reads "Start Race" (was "Start!").
     if not click_when("step6.png", timeout=120, label="Start (host-config)"):
         return False
     # Wait up to 10 min for the Continue button to appear (race finished)
